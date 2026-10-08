@@ -88,6 +88,122 @@ ransomware_case_analysis.py TARGETS [options]
 **Exit codes:** `0` success · `1` nothing analysed / every target failed ·
 `2` bad arguments or missing rule file · `130` interrupted.
 
+## Command recipes
+
+Real-world sessions, copy-paste ready. Everything is read-only.
+
+### 1. Triage a single suspect `.exe`
+
+```bat
+:: quick verdict: family, crypto technique, ATT&CK, IoCs
+python ransomware_case_analysis.py encryptor.exe
+
+:: extra per-file detail + dump every extracted string for follow-up grepping
+python ransomware_case_analysis.py encryptor.exe -v --strings strings.txt --no-color
+```
+
+Read the report top-down:
+
+1. **FAMILY ATTRIBUTION** - is it ransomware, which family, confidence, decryptor hint
+2. **ENCRYPTION TECHNIQUE** - what crypto it really uses (e.g. hybrid RSA+AES with CryptoAPI imports)
+3. **DESTRUCTIVE BEHAVIOR / ATT&CK** - what it will do to the host (shadow-copy deletion, AV tampering ...)
+4. **INDICATORS** - SHA-256 to submit to VirusTotal, URLs/domains to block
+
+A benign executable comes back `family=unknown ... victims=0 notes=0` - that
+is a clean negative, not an error.
+
+### 2. Whole incident folder (encryptor + notes + encrypted victims)
+
+```bat
+python ransomware_case_analysis.py E:\case_0412 -r -o evidence -j case.json
+```
+
+Produces the console report plus:
+`evidence\<target>\` carved objects, `evidence\notes\` exported ransom notes,
+`evidence\iocs.txt` (paste into a ticket), `case.json` (full structured case).
+
+### 3. Quick inventory of an encrypted share
+
+```bat
+python ransomware_case_analysis.py D:\vault -r -q --no-color
+```
+
+One line, e.g. `family=LockBit confidence=high victims=134 notes=1 pattern=*.<orig-ext>.lockbit`
+- perfect for a first look at a quarantined volume.
+
+### 4. Analyse a ransom note on its own
+
+```bat
+python ransomware_case_analysis.py READ_ME.txt -v
+```
+
+Everything the attackers asked for lands in **RANSOM NOTES** and
+**INDICATORS**: onion/URL, e-mail, BTC/XMR wallets, Tox/Session IDs, victim
+ID, demanded amount.
+
+### 5. Custom YARA rules
+
+```bat
+python ransomware_case_analysis.py suspect.bin -y internal_ransom.yar --yara-timeout 30
+```
+
+Your rules are merged additively with the bundled 43 rules and the engine's
+built-ins - none of the three layers drops out.
+
+### 6. Multiple targets in one case
+
+```bat
+python ransomware_case_analysis.py encryptor.exe READ_ME.txt E:\victims -r -o out -j case.json
+```
+
+Files and directories can be mixed; everything lands in one merged report.
+
+### 7. Large or noisy collections
+
+```bat
+:: skip huge disk images, cap bytes read per file, tighten YARA budget
+python ransomware_case_analysis.py E:\cases -r --max-size 512M --max-read 16M --yara-timeout 20
+```
+
+`--max-size` accepts `50M` / `1.5G` suffixes (default 256M).
+
+### 8. Automation: JSON on stdout + exit codes
+
+```bat
+:: machine-readable only: quiet summary line, then the JSON document
+python ransomware_case_analysis.py E:\case_0412 -r -q -j -
+```
+
+The JSON starts at the first `{` (the one-line summary precedes it). A tiny
+batch triage script:
+
+```python
+# batch_triage.py  -  python batch_triage.py <targets...>
+import json, subprocess, sys
+p = subprocess.run([sys.executable, "ransomware_case_analysis.py",
+                    *sys.argv[1:], "-r", "-q", "-j", "-"],
+                   capture_output=True, text=True, encoding="utf-8")
+if p.returncode != 0:            # 1 = nothing analysed, 2 = bad args
+    sys.exit(p.returncode)
+case = json.loads(p.stdout[p.stdout.find("{"):])["case"]
+print("family   :", case["family"]["family"], case["family"]["confidence"])
+print("pattern  :", case["encryption"]["pattern"]["pattern"])
+print("victims  :", case["encryption"]["verdicts"].get("encrypted", 0))
+print("onions   :", ", ".join(case["iocs"]["onion"]) or "-")
+print("mitre    :", " ".join(t["technique"] for t in case["attack_techniques"]))
+```
+
+Shell checks: `if errorlevel 1` (bash: `if [ $? -ne 0 ]`) - CI-friendly.
+
+### 9. Analyst follow-up checklist
+
+1. Hashes from **INDICATORS** -> VirusTotal / ransomware-teardown blogs /
+   [No More Ransom](https://www.nomoreransom.org) for a decryptor
+2. Block listed URLs, onion domains and e-mail addresses at proxy/DNS
+3. Keep `-o evidence/` + `case.json` together as the case record
+4. `T1490` / `T1562.001` / `T1047` hits -> hunt the corresponding EDR telemetry
+5. Wallet addresses -> chain-analytics platforms / law-enforcement reporting
+
 ## What the report tells you
 
 | Section | Contents |
